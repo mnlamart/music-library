@@ -167,8 +167,11 @@ export default function SearchPage() {
     "error" in searchData &&
     Boolean((searchData as { error?: unknown }).error);
 
-  // Auto-focus the input on every navigation to the search page
+  // Auto-focus the input on every navigation to the search page: once per location entry.
+  const focusedLocationKey = useRef<string | null>(null);
   useEffect(() => {
+    if (focusedLocationKey.current === location.key) return;
+    focusedLocationKey.current = location.key;
     requestAnimationFrame(() => {
       inputRef.current?.focus();
     });

@@ -194,6 +194,11 @@ function clearSource(video: HTMLVideoElement) {
   }
 }
 
+/** Read access to the registered slots; each change of the slots publishes a new one. */
+function slotReader(slots: Map<VideoSurface, HTMLDivElement>) {
+  return { get: (surface: VideoSurface) => slots.get(surface) };
+}
+
 export function TrackVideoProvider({ children }: { children: React.ReactNode }) {
   const { currentTrack, audioElementRef, heardSource, claimExternalMaster, roomSpeaker } =
     useAudioPlayer();
@@ -207,8 +212,11 @@ export function TrackVideoProvider({ children }: { children: React.ReactNode }) 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   /** The track the element's source belongs to. */
   const videoTrackIdRef = useRef<string | null>(null);
+  // The slots live in a ref: they change during commit (ref callbacks), and placement must see
+  // every change of that commit at once. The placement effect reads them through `slots`; a new
+  // reader is published when a slot is registered or removed, which places again.
   const slotsRef = useRef(new Map<VideoSurface, HTMLDivElement>());
-  const [slotsVersion, setSlotsVersion] = useState(0);
+  const [slots, setSlots] = useState(() => slotReader(slotsRef.current));
   const [activeSurface, setActiveSurface] = useState<VideoSurface | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -455,7 +463,7 @@ export function TrackVideoProvider({ children }: { children: React.ReactNode }) 
     let target: { surface: VideoSurface; element: HTMLDivElement } | null = null;
     if (showing) {
       for (const surface of [...session.surfaces].reverse()) {
-        const element = slotsRef.current.get(surface);
+        const element = slots.get(surface);
         if (element) {
           target = { surface, element };
           break;
@@ -480,7 +488,7 @@ export function TrackVideoProvider({ children }: { children: React.ReactNode }) 
     }
     if (video.parentElement !== target.element) target.element.appendChild(video);
     setActiveSurface(target.surface);
-  }, [session, currentId, slotsVersion]);
+  }, [session, currentId, slots]);
 
   // ── Following the audio clock on every frame while a picture is placed (AD-3). Off on video
   // sound (the video is the clock) and for a standalone watch (it has no audio to follow).
@@ -521,15 +529,15 @@ export function TrackVideoProvider({ children }: { children: React.ReactNode }) 
   }, [following, audioElementRef]);
 
   const registerSlot = useCallback((surface: VideoSurface, element: HTMLDivElement | null) => {
-    const slots = slotsRef.current;
+    const registered = slotsRef.current;
     if (element) {
-      if (slots.get(surface) === element) return;
-      slots.set(surface, element);
+      if (registered.get(surface) === element) return;
+      registered.set(surface, element);
     } else {
-      if (!slots.has(surface)) return;
-      slots.delete(surface);
+      if (!registered.has(surface)) return;
+      registered.delete(surface);
     }
-    setSlotsVersion((value) => value + 1);
+    setSlots(slotReader(registered));
   }, []);
 
   const open = useCallback(
@@ -677,10 +685,12 @@ export function TrackVideoProvider({ children }: { children: React.ReactNode }) 
     if (!isClaimed) muteElement();
   }, [isClaimed, muteElement]);
 
-  // An announcement belongs to the switch that made it.
-  useEffect(() => {
+  // An announcement belongs to the switch that made it: another surface clears it.
+  const [announcedSurface, setAnnouncedSurface] = useState(activeSurface);
+  if (announcedSurface !== activeSurface) {
+    setAnnouncedSurface(activeSurface);
     setAnnouncement("");
-  }, [activeSurface]);
+  }
 
   const setInRoom = useCallback((next: boolean) => setInRoomState(next), []);
 

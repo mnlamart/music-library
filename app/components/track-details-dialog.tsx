@@ -31,7 +31,7 @@ import { CommentDialog } from "./track-details-dialog/comment-dialog";
 import { CuratorNotes } from "./curator-notes";
 import { LockBanner } from "./lock-banner";
 import { useLock } from "#app/hooks/use-lock";
-import { broadcastCuratorMessage, useCuratorSync } from "#app/features/curator/sync.client";
+import { broadcastCuratorMessage, listenToCuratorSync } from "#app/features/curator/sync.client";
 import {
   clearSessionState,
   saveSessionState,
@@ -149,11 +149,17 @@ export function TrackDetailsDialog({
     autoRelease: true,
   });
 
-  useEffect(() => {
-    if (open) {
-      setActiveTab(initialTab);
-    }
-  }, [open, initialTab, trackId]);
+  // Opening, another tab asked for, or another track: show the tab asked for, not the one last
+  // looked at.
+  const [syncedOpening, setSyncedOpening] = useState({ open, initialTab, trackId });
+  if (
+    syncedOpening.open !== open ||
+    syncedOpening.initialTab !== initialTab ||
+    syncedOpening.trackId !== trackId
+  ) {
+    setSyncedOpening({ open, initialTab, trackId });
+    if (open) setActiveTab(initialTab);
+  }
 
   useEffect(() => {
     if (seenTrackId.current === trackId) return;
@@ -221,7 +227,7 @@ export function TrackDetailsDialog({
   useEffect(() => {
     if (!open) return;
 
-    const cleanup = useCuratorSync((message) => {
+    const cleanup = listenToCuratorSync((message) => {
       if (
         message.type === "LOCK_RELEASED" &&
         message.entityType === "track" &&

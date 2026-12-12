@@ -340,9 +340,18 @@ export const TrackListItem = memo(function TrackListItem({
   const showLibraryButton = showAddToLibrary && track.isInUserLibrary === false && !addedToLibrary;
   const canDownloadAudio = showAudioFileDownload || addedToLibrary;
 
-  useEffect(() => {
+  // The optimistic "added" belongs to one track, and ends when its real flag arrives.
+  const [syncedLibrary, setSyncedLibrary] = useState({
+    trackId: track.id,
+    isInUserLibrary: track.isInUserLibrary,
+  });
+  if (
+    syncedLibrary.trackId !== track.id ||
+    syncedLibrary.isInUserLibrary !== track.isInUserLibrary
+  ) {
+    setSyncedLibrary({ trackId: track.id, isInUserLibrary: track.isInUserLibrary });
     setAddedToLibrary(false);
-  }, [track.id, track.isInUserLibrary]);
+  }
 
   useEffect(() => {
     const result = libraryFetcher.data;
@@ -525,7 +534,7 @@ export const TrackListItem = memo(function TrackListItem({
           <div className="w-8 flex items-center justify-center min-w-8">
             <Checkbox
               checked={isSelected}
-              onCheckedChange={(checked) => {
+              onCheckedChange={() => {
                 if (onToggleSelection) {
                   onToggleSelection(track.id);
                 }

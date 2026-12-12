@@ -176,7 +176,8 @@ export function useAudioPlayerMediaSession({
       clearMediaSessionPositionState();
     });
 
-    const heardTiming = heard?.timing();
+    // The lock screen shows the position of what is heard: the video's on video sound.
+    const heardTiming = heardSource === "video" ? heard?.timing() : null;
     const audio = audioRef.current;
     if (heardTiming) {
       updateMediaSessionPositionState(heardTiming);
@@ -207,5 +208,13 @@ export function useAudioPlayerMediaSession({
     emitPlayEvent,
     heard,
     heardSource,
+    audioRef,
+    keepPlayingRef,
+    playStartedForTrackRef,
+    playCompletedForPlayIdRef,
+    playIdRef,
+    userSeekRef,
+    setIsPlaying,
+    setPlaybackError,
   ]);
 }
