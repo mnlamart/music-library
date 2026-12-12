@@ -87,12 +87,13 @@ function queueUrl(filters: { status: string; entityType: string; source: string;
 
 export function QueueTable() {
   const queueFetcher = useFetcher<QueueResponse>();
+  // The fetcher is a new object after each load; `load` itself keeps its identity.
+  const { load: loadQueue } = queueFetcher;
   const actionFetcher = useFetcher<QueueActionResult>();
   const [status, setStatus] = useState("open");
   const [entityType, setEntityType] = useState("all");
   const [source, setSource] = useState("all");
   const [page, setPage] = useState(1);
-  const [reloadKey, setReloadKey] = useState(0);
   const [resolveDialogOpen, setResolveDialogOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<ReviewQueueListItem | null>(null);
   const [resolution, setResolution] = useState("");
@@ -118,9 +119,8 @@ export function QueueTable() {
   });
 
   useEffect(() => {
-    void queueFetcher.load(url);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, reloadKey]);
+    void loadQueue(url);
+  }, [url, loadQueue]);
 
   const lastAction = useRef<unknown>(null);
   const pendingMove = useRef<QueueMove | null>(null);
@@ -130,12 +130,14 @@ export function QueueTable() {
     lastAction.current = actionFetcher.data;
     const move = pendingMove.current;
     pendingMove.current = null;
+    let nextUrl = url;
     if (actionFetcher.data.success && move) {
       const feedback = queueActionFeedback(move);
       setStatus(feedback.status);
       setEntityType("all");
       setSource("all");
       setPage(1);
+      nextUrl = queueUrl({ status: feedback.status, entityType: "all", source: "all", page: 1 });
       toast({ title: feedback.title, description: feedback.description });
     } else if (actionFetcher.data.success === false) {
       toast({
@@ -144,8 +146,10 @@ export function QueueTable() {
         variant: "destructive",
       });
     }
-    setReloadKey((value) => value + 1);
-  }, [actionFetcher.state, actionFetcher.data]);
+    // Every action leaves the list stale. The effect above loads a changed URL; the same URL is
+    // loaded again here.
+    if (nextUrl === url) void loadQueue(url);
+  }, [actionFetcher.state, actionFetcher.data, url, loadQueue]);
 
   const items = queueFetcher.data?.items ?? [];
   const totalPages = queueFetcher.data?.totalPages ?? 1;

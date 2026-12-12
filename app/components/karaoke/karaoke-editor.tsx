@@ -1,4 +1,12 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, useBlocker, useNavigate } from "react-router";
 import {
   AlertDialog,
@@ -50,7 +58,7 @@ import {
   sourceName,
   statusLabel,
 } from "./karaoke-format.ts";
-import { KaraokeLineList } from "./karaoke-line-list.tsx";
+import { KaraokeLineList, withPlace } from "./karaoke-line-list.tsx";
 import { KaraokeWaveform, type FlatWord, type TimelineStatus } from "./karaoke-waveform.tsx";
 
 export type KaraokeEditorVersion = {
@@ -389,8 +397,8 @@ export function KaraokeEditor({
   const followPausedRef = useRef(false);
   /** Play line / L / Shift+L: the time range being played (looped when `loop`). */
   const rangeRef = useRef<{ start: number; end: number; loop: boolean } | null>(null);
-  /** Bumped by each new range, so the range watcher restarts even while already playing. */
-  const [rangeId, setRangeId] = useState(0);
+  /** The range watcher's pending frame (0: not running). */
+  const rangeFrameRef = useRef(0);
   /**
    * Bumped by Ctrl/⌘+S; the save runs on the next render so a time field
    * committed by the shortcut's blur is part of the saved lines.
@@ -455,6 +463,14 @@ export function KaraokeEditor({
     return () => ro.disconnect();
   }, []);
 
+  const applyPendingSeek = useCallback((audio: HTMLAudioElement) => {
+    const t = pendingSeekRef.current;
+    if (t === null) return;
+    pendingSeekRef.current = null;
+    audio.currentTime = t;
+    syncVideo(videoRef.current, audio, t);
+  }, []);
+
   useLayoutEffect(() => {
     // Any editor mount ends the post-Save handoff, so a place left behind by a
     // navigation that never reached its editor cannot resurface later.
@@ -463,9 +479,8 @@ export function KaraokeEditor({
     window.scrollTo(0, resume.scrollY);
     const audio = audioRef.current;
     if (audio && audio.readyState >= 1) applyPendingSeek(audio);
-    // Mount-only: resume is fixed for this editor instance.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    // Mount-only: `resume` is fixed for this editor instance and `applyPendingSeek` never changes.
+  }, [resume, applyPendingSeek]);
 
   useEffect(() => {
     let cancelled = false;
@@ -633,32 +648,26 @@ export function KaraokeEditor({
     if (word) seek(word.start);
   }
 
-  function applyPendingSeek(audio: HTMLAudioElement) {
-    const t = pendingSeekRef.current;
-    if (t === null) return;
-    pendingSeekRef.current = null;
-    audio.currentTime = t;
-    syncVideo(videoRef.current, audio, t);
-  }
-
   /** Current playback time, preferring a seek still waiting for metadata. */
   function audioTime() {
     return pendingSeekRef.current ?? audioRef.current?.currentTime ?? playhead ?? 0;
   }
 
   /** Apply the chosen speed to the audio clock (and the preview video following it). */
-  function applySpeed(audio: HTMLAudioElement) {
-    audio.defaultPlaybackRate = speed;
-    audio.playbackRate = speed;
-    syncVideo(videoRef.current, audio, audio.currentTime);
-  }
+  const applySpeed = useCallback(
+    (audio: HTMLAudioElement) => {
+      audio.defaultPlaybackRate = speed;
+      audio.playbackRate = speed;
+      syncVideo(videoRef.current, audio, audio.currentTime);
+    },
+    [speed],
+  );
 
   useEffect(() => {
     const audio = audioRef.current;
     if (audio) applySpeed(audio);
-    // applySpeed reads only `speed`; the source change resets the element's rate.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [speed, audioSrc]);
+    // The source change resets the element's rate.
+  }, [applySpeed, audioSrc]);
 
   /** Back 2 s: seek back, never before 0; ends a Play line range like any seek. */
   function back() {
@@ -718,7 +727,8 @@ export function KaraokeEditor({
     const start = line[0]!.start;
     rangeRef.current = { start, end: line[line.length - 1]!.end, loop };
     seekAudio(start);
-    setRangeId((n) => n + 1);
+    // Already playing: no `playing` change will start the watcher for this range.
+    if (playing) watchRange();
     if (audio.paused) {
       // A play that fails leaves no range behind for a later play to inherit.
       const endRange = () => {
@@ -814,16 +824,19 @@ export function KaraokeEditor({
   }
 
   // Ctrl/⌘+S: save on the render after the request, with the lines it committed.
-  useEffect(() => {
-    if (saveRequest === 0) return;
+  const runSaveRequestRef = useRef(() => {});
+  runSaveRequestRef.current = () => {
     const blurred = shortcutBlurredRef.current;
     shortcutBlurredRef.current = null;
     if (dirty && !busy && !generating && !savingRef.current && !leavingRef.current) save();
     // Nothing to save: give the caret back to the field the shortcut blurred.
     else if (!dirty && blurred?.isConnected) blurred.focus();
-    // Only a new request runs this; `save` reads the latest render's lines.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saveRequest]);
+  };
+  useEffect(() => {
+    if (saveRequest === 0) return;
+    // Only a new request runs this; the ref holds the latest render's `save` and lines.
+    runSaveRequestRef.current();
+  }, [saveRequest, runSaveRequestRef]);
 
   function onShortcutKeyDown(e: KeyboardEvent) {
     if (onSaveShortcut(e)) return;
@@ -929,13 +942,16 @@ export function KaraokeEditor({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, []);
+  }, [keyHandlersRef]);
 
   // After ←/→ from a focused chip, keep focus on the newly selected chip (roving tabindex).
   useEffect(() => {
     if (!focusChipRef.current) return;
     focusChipRef.current = false;
-    document.querySelector<HTMLElement>('[data-word-chip][aria-pressed="true"]')?.focus();
+    // The new selection has rendered: its chip is the pressed one.
+    if (selected) {
+      document.querySelector<HTMLElement>('[data-word-chip][aria-pressed="true"]')?.focus();
+    }
   }, [selected]);
 
   // After a failed Save validation, bring the offending word (or line) into view.
@@ -1069,22 +1085,32 @@ export function KaraokeEditor({
     };
   }, []);
 
-  // While a Play line range is set and audio plays, watch for its end every frame
-  // (`rangeId` restarts the watcher for a range set while already playing).
+  // While a Play line range is set and audio plays, watch for its end every frame. The watcher
+  // stops by itself when the range ends; `playLine` starts it again for a range set while
+  // already playing.
   const checkRangeRef = useRef(checkRange);
   checkRangeRef.current = checkRange;
-  useEffect(() => {
-    if (!playing || !rangeRef.current) return;
-    let frame = 0;
+  const watchRange = useCallback(() => {
+    cancelAnimationFrame(rangeFrameRef.current);
     const tick = () => {
       const audio = audioRef.current;
-      if (!rangeRef.current || !audio) return;
+      if (!rangeRef.current || !audio) {
+        rangeFrameRef.current = 0;
+        return;
+      }
       checkRangeRef.current(audio);
-      frame = requestAnimationFrame(tick);
+      rangeFrameRef.current = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [playing, rangeId]);
+    rangeFrameRef.current = requestAnimationFrame(tick);
+  }, [checkRangeRef]);
+  useEffect(() => {
+    if (!playing) return;
+    if (rangeRef.current) watchRange();
+    return () => {
+      cancelAnimationFrame(rangeFrameRef.current);
+      rangeFrameRef.current = 0;
+    };
+  }, [playing, watchRange]);
 
   /** Any seek from the editor (chip, timeline, arrows) ends a Play line range. */
   function seek(t: number) {
@@ -1668,7 +1694,7 @@ export function KaraokeEditor({
                     data-preview-row=""
                     className={`${state === "current" ? "font-semibold" : "opacity-60"} ${phone ? "truncate" : ""}`}
                   >
-                    {words.map((w, wi) => (
+                    {withPlace(words).map(({ item: w, place: wi }) => (
                       <span
                         key={wi}
                         data-playing={

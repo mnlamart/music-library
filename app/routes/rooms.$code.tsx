@@ -214,23 +214,20 @@ function LoggedInRoomByCode() {
   const party = usePartyRoom();
   const navigate = useNavigate();
   const code = rawCode ? normalizeRoomCode(rawCode) : "";
-  const joinAttemptedForCode = useRef<string | null>(null);
-
-  // Reset attempt when the route code changes
-  useEffect(() => {
-    joinAttemptedForCode.current = null;
-  }, [code]);
+  // One join attempt per route code: the attempt is forgotten when the code changes.
+  const joinAttempt = useRef({ code, attempted: false });
+  const joinRoom = party.join;
 
   useEffect(() => {
+    if (joinAttempt.current.code !== code) joinAttempt.current = { code, attempted: false };
     if (!code || !isValidRoomCode(code)) return;
     if (party.loading) return;
     if (party.room?.code === code) return;
     if (party.apiUnavailable) return;
-    if (joinAttemptedForCode.current === code) return;
+    if (joinAttempt.current.attempted) return;
 
-    joinAttemptedForCode.current = code;
-    void party
-      .join(code)
+    joinAttempt.current.attempted = true;
+    void joinRoom(code)
       .then((room) => {
         if (room.code !== code) {
           void navigate(`/rooms/${room.code}`, { replace: true });
@@ -239,7 +236,7 @@ function LoggedInRoomByCode() {
       .catch(() => {
         // Error surfaced via party.error on hub; do not retry-loop.
       });
-  }, [code, party.loading, party.room?.code, party.apiUnavailable, party.join, navigate]);
+  }, [code, party.loading, party.room?.code, party.apiUnavailable, joinRoom, navigate]);
 
   if (rawCode && isInvalidRoomCode(rawCode)) {
     return <InvalidRoomCode />;

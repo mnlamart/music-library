@@ -178,6 +178,8 @@ export default function HistoryPage({ loaderData }: Route.ComponentProps) {
   const visibleItems = collapseTracks ? collapsePlayHistoryByTrack(items) : items;
 
   useEffect(() => {
+    // `isFetchingNextPage` turns false when a page lands, which observes again: a sentinel still
+    // in view asks for the next one.
     const el = loadMoreRef.current;
     if (!el || !hasNextPage || isFetchingNextPage) return;
 
@@ -191,7 +193,7 @@ export default function HistoryPage({ loaderData }: Route.ComponentProps) {
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage, items.length]);
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   return (
     <div className="py-8">

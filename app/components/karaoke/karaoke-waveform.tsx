@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "#app/components/ui/button.tsx";
 import { clampWordMove, clampWordTime } from "#app/features/track-video/karaoke-edit.ts";
 
@@ -328,11 +328,12 @@ export function KaraokeWaveform({
   const pps = pxPerSecond(zoom, viewWidth, duration);
   const contentWidth = duration > 0 ? duration * pps : 0;
 
-  drawRef.current = () => {
+  const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const scroller = scrollRef.current;
     if (!canvas || !scroller) return;
-    const width = scroller.clientWidth;
+    // The measured width: a resize paints again through `viewWidth`.
+    const width = viewWidth;
     const scrollLeft = scroller.scrollLeft;
     const dpr = window.devicePixelRatio || 1;
     canvas.width = Math.max(1, Math.floor(width * dpr));
@@ -464,11 +465,13 @@ export function KaraokeWaveform({
     const px = timeToX(currentTime, full, duration);
     ctx.fillStyle = colors.playhead;
     ctx.fillRect(px - 1, 0, 2, HEIGHT);
-  };
+  }, [peaks, duration, currentTime, words, selected, playingWord, zoom, viewWidth]);
+  // The latest draw, for the scroll and theme listeners.
+  drawRef.current = draw;
 
   useEffect(() => {
-    drawRef.current();
-  }, [peaks, duration, currentTime, words, selected, playingWord, zoom, viewWidth]);
+    draw();
+  }, [draw]);
 
   // A theme switch (class on <html>) repaints, even while paused.
   useEffect(() => {
@@ -492,12 +495,12 @@ export function KaraokeWaveform({
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  const scrollTo = (left: number) => {
+  const scrollTo = useCallback((left: number) => {
     const scroller = scrollRef.current;
     if (!scroller) return;
     scroller.scrollLeft = left;
     drawRef.current();
-  };
+  }, []);
 
   // Zoom change: centre the clicked line (Song zoom line click), otherwise
   // keep the playhead in view by centring it in the new window.
@@ -511,9 +514,8 @@ export function KaraokeWaveform({
     if (!(pps > 0)) return;
     if (line) scrollTo(lineZoomScroll(line.start, line.end, pps, viewWidth));
     else scrollTo(Math.max(0, currentTime * pps - viewWidth / 2));
-    // Only on zoom change; the other values are read as they are then.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zoom]);
+    // Only a zoom change gets past the guard above; the other values are read as they are then.
+  }, [zoom, pps, currentTime, viewWidth, scrollTo]);
 
   // Ctrl/⌘+wheel over the timeline steps the zoom (a plain wheel scrolls as usual).
   // Native and non-passive so preventDefault stops the browser's page zoom;
@@ -563,25 +565,30 @@ export function KaraokeWaveform({
     if (!scroller) return;
     const left = followScroll(currentTime * pps, scroller.scrollLeft, viewWidth);
     if (left !== null) scrollTo(left);
-  }, [playing, currentTime, pps, viewWidth]);
+  }, [playing, currentTime, pps, viewWidth, scrollTo]);
 
   // Reveal a newly selected word (not on every drag frame or zoom step).
   const ready = pps > 0;
+  const selectedLine = selected?.l;
+  const selectedWord = selected?.w;
+  // Read as they are when the selection changes; neither one runs the effect.
+  const revealInputsRef = useRef({ words, pps });
+  revealInputsRef.current = { words, pps };
   useEffect(() => {
-    if (!selected || !ready) return;
+    if (selectedLine === undefined || selectedWord === undefined || !ready) return;
     const scroller = scrollRef.current;
-    const word = words.find((k) => k.l === selected.l && k.w === selected.w);
+    const inputs = revealInputsRef.current;
+    const word = inputs.words.find((k) => k.l === selectedLine && k.w === selectedWord);
     if (!scroller || !word) return;
     const left = revealScroll(
-      word.start * pps,
-      word.end * pps,
+      word.start * inputs.pps,
+      word.end * inputs.pps,
       scroller.scrollLeft,
       scroller.clientWidth,
     );
     if (left !== null) scrollTo(left);
     // Selection changes and first readiness only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.l, selected?.w, ready]);
+  }, [selectedLine, selectedWord, ready, scrollTo]);
 
   /** Pointer x in content coordinates (from the start of the song). */
   const pointerX = (e: React.PointerEvent) =>

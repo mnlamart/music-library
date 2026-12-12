@@ -21,6 +21,7 @@ import {
   useAudioPlayerRoomSpeakerPlayback,
   useAudioPlayerRoomSpeakerPositionReports,
   useRoomAutoplayOutcomeRef,
+  type RoomPlaybackCommand,
 } from "./audio-player-room-speaker";
 import { useAudioPlayerSleepTimer } from "./audio-player-sleep-timer";
 import { recordAutoplayFailure } from "#app/hooks/use-autoplay-guide";
@@ -89,10 +90,11 @@ interface AudioPlayerProps {
    * Outlives transient `roomSpeaker` while room audio is still active after host-mode exit.
    */
   roomPlayEventTargetRef?: React.MutableRefObject<{ roomId: string; code: string } | null>;
-  /** Server-driven play/pause while in room speaker mode. */
-  roomPlaying?: boolean | null;
-  /** Bumps on every room playback snapshot so unchanged isPlaying still re-applies. */
-  roomPlaybackTick?: number;
+  /**
+   * The room's last play/pause command while in room speaker mode. Each command is a new
+   * object, so a repeat of the same state applies again.
+   */
+  roomPlayback?: RoomPlaybackCommand | null;
   roomTransportRef?: React.MutableRefObject<
     | ((action: Extract<RoomTransportAction, { action: "play" } | { action: "pause" }>) => void)
     | null
@@ -124,80 +126,95 @@ interface AudioPlayerProps {
   revokeExternalMasterRef?: React.MutableRefObject<(() => void) | null>;
 }
 
-/** Media events that mean playback is no longer waiting for data. */
-const BUFFERING_END_EVENTS = ["playing", "canplay", "pause", "ended", "error", "emptied"] as const;
+/** The media events the player handles on its `<audio>`. */
+const MEDIA_EVENTS = [
+  "timeupdate",
+  "loadedmetadata",
+  "play",
+  "pause",
+  "seeking",
+  "seeked",
+  "ended",
+  "error",
+  "waiting",
+  "playing",
+  "canplay",
+  "emptied",
+] as const;
 
-function usePublishToastBottomOffset(
-  chromeRef: React.RefObject<HTMLElement | null>,
-  active: boolean,
-  layoutKey: string,
-) {
-  useLayoutEffect(() => {
-    const node = chromeRef.current;
-    if (!active || !node) {
-      document.body.style.removeProperty("--toast-bottom-offset");
-      document.documentElement.style.removeProperty("--toast-bottom-offset");
-      return;
-    }
+/** What each media event does, in order. */
+type MediaHandlers = Record<
+  (typeof MEDIA_EVENTS)[number],
+  ReadonlyArray<(audio: HTMLAudioElement) => void>
+>;
 
-    const apply = () => {
-      const offset = Math.max(0, Math.round(window.innerHeight - node.getBoundingClientRect().top));
-      document.body.style.setProperty("--toast-bottom-offset", `${offset}px`);
-      // Mirrored on <html> so the desktop `scroll-padding-bottom` rule can read it.
-      document.documentElement.style.setProperty("--toast-bottom-offset", `${offset}px`);
-    };
+/**
+ * Publishes how far the fixed player chrome reaches above the bottom of the viewport as
+ * `--toast-bottom-offset`, so toasts clear it. Returns the function that stops publishing.
+ */
+function publishToastBottomOffset(node: HTMLElement) {
+  const apply = () => {
+    const offset = Math.max(0, Math.round(window.innerHeight - node.getBoundingClientRect().top));
+    document.body.style.setProperty("--toast-bottom-offset", `${offset}px`);
+    // Mirrored on <html> so the desktop `scroll-padding-bottom` rule can read it.
+    document.documentElement.style.setProperty("--toast-bottom-offset", `${offset}px`);
+  };
 
-    apply();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
-    observer?.observe(node);
-    window.addEventListener("resize", apply);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", apply);
-      document.body.style.removeProperty("--toast-bottom-offset");
-      document.documentElement.style.removeProperty("--toast-bottom-offset");
-    };
-  }, [active, chromeRef, layoutKey]);
+  apply();
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+  observer?.observe(node);
+  window.addEventListener("resize", apply);
+  return () => {
+    observer?.disconnect();
+    window.removeEventListener("resize", apply);
+    document.body.style.removeProperty("--toast-bottom-offset");
+    document.documentElement.style.removeProperty("--toast-bottom-offset");
+  };
 }
 
 /**
  * Publishes the height of the fixed player chrome (without the autoplay-error banner, which
  * `--player-error-height` covers) as `--mini-player-height` so page padding, toasts and scroll
  * padding clear the real card instead of a guessed constant. Measured with a ResizeObserver
- * because the card grows with text zoom and safe-area insets.
+ * because the card grows with text zoom and safe-area insets. Returns the function that stops
+ * publishing.
  */
-function usePublishPlayerHeight(
-  chromeRef: React.RefObject<HTMLElement | null>,
-  errorRef: React.RefObject<HTMLElement | null>,
-  active: boolean,
-  layoutKey: string,
-) {
-  useLayoutEffect(() => {
-    const node = chromeRef.current;
-    const targets = [document.body, document.documentElement];
-    const clear = () => {
-      for (const target of targets) target.style.removeProperty("--mini-player-height");
-    };
-    if (!active || !node) {
-      clear();
-      return;
-    }
+function publishPlayerHeight(node: HTMLElement, errorRef: React.RefObject<HTMLElement | null>) {
+  const targets = [document.body, document.documentElement];
+  const apply = () => {
+    const height = Math.max(0, node.offsetHeight - (errorRef.current?.offsetHeight ?? 0));
+    for (const target of targets) target.style.setProperty("--mini-player-height", `${height}px`);
+  };
 
-    const apply = () => {
-      const height = Math.max(0, node.offsetHeight - (errorRef.current?.offsetHeight ?? 0));
-      for (const target of targets) target.style.setProperty("--mini-player-height", `${height}px`);
-    };
+  apply();
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+  observer?.observe(node);
+  window.addEventListener("resize", apply);
+  return () => {
+    observer?.disconnect();
+    window.removeEventListener("resize", apply);
+    for (const target of targets) target.style.removeProperty("--mini-player-height");
+  };
+}
 
-    apply();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
-    observer?.observe(node);
-    window.addEventListener("resize", apply);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", apply);
-      clear();
-    };
-  }, [active, chromeRef, errorRef, layoutKey]);
+/**
+ * Publishes the height of the playback-error or autoplay banner as `--player-error-height`: the
+ * fixed player grows by it, and page padding scrolls the last rows clear of the bar. Returns the
+ * function that stops publishing.
+ */
+function publishErrorBannerHeight(node: HTMLElement) {
+  const apply = () => {
+    document.body.style.setProperty("--player-error-height", `${node.offsetHeight}px`);
+    document.documentElement.style.setProperty("--player-error-height", `${node.offsetHeight}px`);
+  };
+  apply();
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+  observer?.observe(node);
+  return () => {
+    observer?.disconnect();
+    document.body.style.removeProperty("--player-error-height");
+    document.documentElement.style.removeProperty("--player-error-height");
+  };
 }
 
 export function AudioPlayer(props: AudioPlayerProps) {
@@ -222,8 +239,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
     resumePlaybackRef,
     roomSpeaker = null,
     roomPlayEventTargetRef,
-    roomPlaying = null,
-    roomPlaybackTick = 0,
+    roomPlayback = null,
     roomTransportRef,
     onRoomAutoplayOutcome,
     audioElementRef,
@@ -235,16 +251,35 @@ export function AudioPlayer(props: AudioPlayerProps) {
     revokeExternalMasterRef,
   } = props;
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  // The element remounts when visibility toggles; keep the exposed ref current.
+  // What the `<audio>` events do. The effect that defines the handlers keeps this current; the
+  // listeners bound in `setAudioNode` read it.
+  const mediaHandlersRef = useRef<MediaHandlers | null>(null);
+  const bindPositionReports = useAudioPlayerRoomSpeakerPositionReports({
+    roomSpeaker,
+    trackId: track?.id,
+  });
+  // The element remounts when the layout switches (hidden, queue-only bar, full player). Each
+  // mounted element is exposed through the refs and gets the media listeners.
   const setAudioNode = useCallback(
     (node: HTMLAudioElement | null) => {
+      if (!node) return;
       audioRef.current = node;
       if (audioElementRef) audioElementRef.current = node;
+      const unbindPositionReports = bindPositionReports(node);
+      const handle = (event: Event) => {
+        const handlers = mediaHandlersRef.current?.[event.type as keyof MediaHandlers];
+        if (handlers) for (const handler of handlers) handler(node);
+      };
+      for (const name of MEDIA_EVENTS) node.addEventListener(name, handle);
+      return () => {
+        unbindPositionReports();
+        for (const name of MEDIA_EVENTS) node.removeEventListener(name, handle);
+        audioRef.current = null;
+        if (audioElementRef) audioElementRef.current = null;
+      };
     },
-    [audioElementRef],
+    [audioElementRef, bindPositionReports],
   );
-  const chromeRef = useRef<HTMLDivElement>(null);
-  usePublishToastBottomOffset(chromeRef, isVisible, track?.id ?? "queue");
   const [isPlaying, setIsPlaying] = useState(false);
   // Waiting for data (media `waiting` until `playing`). Never true while paused.
   const [isBuffering, setIsBuffering] = useState(false);
@@ -519,7 +554,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
   audioSrcRef.current = audioSrc;
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [recoveredFromMediaError, setRecoveredFromMediaError] = useState(false);
-  const playbackErrorRef = useRef<HTMLDivElement>(null);
+  const playbackErrorRef = useRef<HTMLDivElement | null>(null);
   // Set when we had to write a URL onto the element because React state already
   // matched it. The autoplay effect must not copy the previous element's duration.
   const suppressStaleDurationRef = useRef(false);
@@ -538,39 +573,40 @@ export function AudioPlayer(props: AudioPlayerProps) {
   useEffect(() => {
     if (isPlaying) setAutoplayBlocked(false);
   }, [isPlaying]);
-  useEffect(() => {
-    setAutoplayBlocked(false);
-    setIsBuffering(false);
-  }, [track?.id]);
 
-  // The fixed player grows when autoplay is blocked. Publish that extra height
-  // so page padding can scroll the last rows clear of the bar.
-  useLayoutEffect(() => {
-    const node = playbackErrorRef.current;
-    if (!node) {
-      document.body.style.removeProperty("--player-error-height");
-      document.documentElement.style.removeProperty("--player-error-height");
-      return;
-    }
-
-    const apply = () => {
-      document.body.style.setProperty("--player-error-height", `${node.offsetHeight}px`);
-      document.documentElement.style.setProperty("--player-error-height", `${node.offsetHeight}px`);
-    };
-    apply();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
-    observer?.observe(node);
+  // Ref of the playback-error or autoplay banner: its height is published while it is mounted.
+  const errorBannerRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    playbackErrorRef.current = node;
+    const unpublish = publishErrorBannerHeight(node);
     return () => {
-      observer?.disconnect();
-      document.body.style.removeProperty("--player-error-height");
-      document.documentElement.style.removeProperty("--player-error-height");
+      unpublish();
+      playbackErrorRef.current = null;
     };
-  }, [playbackError, autoplayBlocked]);
-  usePublishPlayerHeight(chromeRef, playbackErrorRef, isVisible, track?.id ?? "queue");
+  }, []);
+  // Ref of the fixed chrome (the queue-only bar or the player): its measurements are published
+  // while it is mounted.
+  const chromeRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const unpublishOffset = publishToastBottomOffset(node);
+    const unpublishHeight = publishPlayerHeight(node, playbackErrorRef);
+    return () => {
+      unpublishOffset();
+      unpublishHeight();
+    };
+  }, []);
 
   const trackId = track?.id;
 
+  // The autoplay hint, the buffering flag, the repeat-one wrap detector, the seek flag, the
+  // completion mark and the recovered-source mark all describe one track. `slateTrackIdRef` is
+  // the track they describe: when it is not the track shown, they start over.
+  const slateTrackIdRef = useRef(trackId);
   useEffect(() => {
+    if (slateTrackIdRef.current === trackId) return;
+    slateTrackIdRef.current = trackId;
+    setAutoplayBlocked(false);
+    setIsBuffering(false);
     prevCurrentTimeRef.current = 0;
     userSeekRef.current = false;
     playCompletedForPlayIdRef.current = null;
@@ -701,7 +737,6 @@ export function AudioPlayer(props: AudioPlayerProps) {
       isManualPlayRef.current = false;
     }
   }, [
-    trackId,
     track,
     audioSrc,
     playbackToken,
@@ -776,13 +811,10 @@ export function AudioPlayer(props: AudioPlayerProps) {
     heardControls,
   ]);
 
-  useAudioPlayerRoomSpeakerPositionReports({ audioRef, roomSpeaker, trackId, audioSrc });
-
   useAudioPlayerRoomSpeakerPlayback({
     audioRef,
     roomSpeaker,
-    roomPlaying,
-    roomPlaybackTick,
+    roomPlayback,
     track,
     audioSrc,
     loadedTrackIdRef,
@@ -918,11 +950,9 @@ export function AudioPlayer(props: AudioPlayerProps) {
     }
   }, [loopMode]);
 
+  // What the media events do, for the listeners bound in `setAudioNode`.
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const updateTime = () => {
+    const updateTime = (audio: HTMLAudioElement) => {
       // Video sound: the audio's events change nothing while a video is heard (I-1).
       if (externalClaimRef.current) return;
       // Don't update time while seeking to avoid conflicts
@@ -931,26 +961,26 @@ export function AudioPlayer(props: AudioPlayerProps) {
         updateMediaSessionPositionState(audio);
       }
       runRoomSpeakerProgressHeartbeat({ roomSpeaker, audio, speakerProgressRef, trackId });
-      const currentTime = audio.currentTime;
+      const audioTime = audio.currentTime;
       if (loopMode === "one" && trackId) {
         if (userSeekRef.current) {
-          prevCurrentTimeRef.current = currentTime;
+          prevCurrentTimeRef.current = audioTime;
           userSeekRef.current = false;
         } else {
           const prevTime = prevCurrentTimeRef.current;
           const trackDuration = audio.duration;
           if (trackDuration > 0 && isFinite(trackDuration)) {
             const head = Math.min(1, trackDuration * 0.3);
-            const delta = prevTime - currentTime;
+            const delta = prevTime - audioTime;
             const minJump = Math.min(0.5, head);
-            if (currentTime < head && delta > minJump) {
+            if (audioTime < head && delta > minJump) {
               playIdRef.current = generatePlayId();
               playCompletedForPlayIdRef.current = null;
               playStartedForTrackRef.current = trackId;
               emitPlayEvent("play_started", trackId, playIdRef.current);
             }
           }
-          prevCurrentTimeRef.current = currentTime;
+          prevCurrentTimeRef.current = audioTime;
         }
       }
       const playCompletionKey = playIdRef.current ?? (trackId ? `track:${trackId}` : null);
@@ -959,7 +989,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
         playCompletionKey &&
         playCompletedForPlayIdRef.current !== playCompletionKey &&
         audio.duration > 0 &&
-        currentTime / audio.duration >= 0.5
+        audioTime / audio.duration >= 0.5
       ) {
         playCompletedForPlayIdRef.current = playCompletionKey;
         emitPlayEvent("play_completed", trackId, playIdRef.current);
@@ -980,10 +1010,11 @@ export function AudioPlayer(props: AudioPlayerProps) {
       if (keepPlayingRef.current) return;
       setIsPlaying(false);
     };
-    const handleWaiting = () => {
+    const handleWaiting = (audio: HTMLAudioElement) => {
       if (externalClaimRef.current) return;
       if (!audio.paused || keepPlayingRef.current) setIsBuffering(true);
     };
+    // Runs on every event that means playback is no longer waiting for data.
     const clearBuffering = () => {
       if (externalClaimRef.current) return;
       setIsBuffering(false);
@@ -1070,35 +1101,26 @@ export function AudioPlayer(props: AudioPlayerProps) {
       stopFailedPlayback(getMediaErrorMessage(errorCode));
     };
 
-    audio.addEventListener("timeupdate", updateTime);
-    audio.addEventListener("loadedmetadata", handleLoadedMetadata);
-    audio.addEventListener("play", handlePlay);
-    audio.addEventListener("pause", handlePause);
-    audio.addEventListener("seeking", handleSeeking);
-    audio.addEventListener("seeked", handleSeeked);
-    audio.addEventListener("ended", handleEnded);
-    audio.addEventListener("error", handleError);
-    audio.addEventListener("waiting", handleWaiting);
-    for (const name of BUFFERING_END_EVENTS) audio.addEventListener(name, clearBuffering);
-
+    mediaHandlersRef.current = {
+      timeupdate: [updateTime],
+      loadedmetadata: [handleLoadedMetadata],
+      play: [handlePlay],
+      pause: [handlePause, clearBuffering],
+      seeking: [handleSeeking],
+      seeked: [handleSeeked],
+      ended: [handleEnded, clearBuffering],
+      error: [handleError, clearBuffering],
+      waiting: [handleWaiting],
+      playing: [clearBuffering],
+      canplay: [clearBuffering],
+      emptied: [clearBuffering],
+    };
     return () => {
-      audio.removeEventListener("timeupdate", updateTime);
-      audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
-      audio.removeEventListener("play", handlePlay);
-      audio.removeEventListener("pause", handlePause);
-      audio.removeEventListener("seeking", handleSeeking);
-      audio.removeEventListener("seeked", handleSeeked);
-      audio.removeEventListener("ended", handleEnded);
-      audio.removeEventListener("error", handleError);
-      audio.removeEventListener("waiting", handleWaiting);
-      for (const name of BUFFERING_END_EVENTS) audio.removeEventListener(name, clearBuffering);
+      mediaHandlersRef.current = null;
     };
   }, [
-    onNext,
     loopMode,
     trackId,
-    audioSrc,
-    hasNext,
     emitPlayEvent,
     roomSpeaker,
     audioSrcOverride,
@@ -1241,7 +1263,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
     >
       {playbackError ? (
         <div
-          ref={playbackErrorRef}
+          ref={errorBannerRef}
           data-testid="player-playback-error"
           className="pointer-events-auto mb-2 rounded-2xl border border-border bg-background px-4 py-3 text-sm text-destructive shadow-lg md:mb-0 md:rounded-none md:border-0 md:bg-transparent md:shadow-none"
         >
@@ -1252,7 +1274,7 @@ export function AudioPlayer(props: AudioPlayerProps) {
         <div role="status" data-testid="player-autoplay-status">
           {autoplayBlocked ? (
             <div
-              ref={playbackErrorRef}
+              ref={errorBannerRef}
               data-testid="player-autoplay-hint"
               className="pointer-events-auto mb-2 rounded-2xl border border-border bg-background px-4 py-3 text-sm text-muted-foreground shadow-lg md:mb-0 md:rounded-none md:border-0 md:bg-transparent md:shadow-none"
             >
