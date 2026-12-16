@@ -272,8 +272,8 @@ importers:
         specifier: ^1.12.0
         version: 1.12.1(supports-color@5.5.0)
       music-metadata:
-        specifier: ^13.1.0
-        version: 13.1.0(supports-color@5.5.0)
+        specifier: ^13.2.0
+        version: 13.2.0(supports-color@5.5.0)
       openimg:
         specifier: ^1.1.0
         version: 1.1.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sharp@0.35.6(@types/node@26.6.11))
@@ -3886,10 +3886,6 @@ packages:
     resolution: {integrity: sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag==}
     engines: {node: '>=18'}
 
-  content-type@3.1.1:
-    resolution: {integrity: sha512-GW4qUsfFo59d0HbUibDlWv5wPz+vAAcaTWbKIuKCf0JkC7wWkSyf8f13IpXn5JkeMlB2P8iTSSIjwXljorg2vA==}
-    engines: {node: '>=22'}
-
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
 
@@ -5159,9 +5155,9 @@ packages:
       vite:
         optional: true
 
-  music-metadata@13.1.0:
-    resolution: {integrity: sha512-25HCOupd99Mcfd+jKm5SB5t3Luw2thCSt784Vj6NoWhgRPbiTmMQ0zhNg3EfGYodcAJ8TbZf/a5vFs4WOzcpbg==}
-    engines: {node: '>=22'}
+  music-metadata@13.2.0:
+    resolution: {integrity: sha512-G42rYjOGwHer7Z0Ev2+ndmiz5kA1chlnOrqJ6izcp4AVbr1UyMrQhVyNdDJafneo6F6V7v5OWrkI5BqktePKRw==}
+    engines: {node: '>=20'}
 
   mute-stream@3.0.0:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
@@ -9794,8 +9790,6 @@ snapshots:
 
   content-type@2.1.0: {}
 
-  content-type@3.1.1: {}
-
   convert-source-map@2.0.0: {}
 
   cookie-es@3.1.1: {}
@@ -11104,11 +11098,10 @@ snapshots:
       - '@types/node'
       - supports-color
 
-  music-metadata@13.1.0(supports-color@5.5.0):
+  music-metadata@13.2.0(supports-color@5.5.0):
     dependencies:
       '@borewit/text-codec': 0.2.3
       '@tokenizer/token': 0.3.0
-      content-type: 3.1.1
       debug: 4.4.3(supports-color@5.5.0)
       media-typer: 2.0.0
       strtok3: 10.8.0
