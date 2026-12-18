@@ -10,6 +10,7 @@ import { SortDirectionToggle } from "#app/components/sort-direction-toggle.tsx";
 import { TrackListItem } from "#app/components/track-list-item";
 import { TrackListSelectionControls } from "#app/components/track-list-selection-controls";
 import { useSelection, useSelectionMode } from "#app/features/curator/selection.ts";
+import { useRevalidateWhenArchived } from "#app/hooks/use-revalidate-when-archived.ts";
 import { Checkbox } from "#app/components/ui/checkbox.tsx";
 import { PageErrorMessage } from "#app/components/page-error.tsx";
 import { Button } from "#app/components/ui/button.tsx";
@@ -397,6 +398,14 @@ export default function LibraryIndexRoute({
     [queryData],
   );
 
+  // gh-879: refresh "Archiving" rows when their archive jobs complete, by refetching the list.
+  const archivingTrackIds = offline
+    ? []
+    : allItems
+        .filter((item) => (item.track.audioFiles?.length ?? 0) === 0)
+        .map((item) => item.track.id);
+  useRevalidateWhenArchived(archivingTrackIds, { revalidateLoader: false });
+
   // Selection handlers for bulk editing
   const handleSelectAll = useCallback(() => {
     selectAll(allItems.map((item) => item.track.id));
@@ -622,7 +631,7 @@ export default function LibraryIndexRoute({
                       <div className="hidden md:flex text-xs text-muted-foreground w-12 text-center">
                         Duration
                       </div>
-                      <div className="flex items-center gap-1 w-8">Actions</div>
+                      <div className="flex items-center gap-1 w-8 overflow-hidden">Actions</div>
                     </div>
                   </div>
                 );
